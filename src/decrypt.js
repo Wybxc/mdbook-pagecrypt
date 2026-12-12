@@ -1,12 +1,16 @@
 const data = `data:;base64,{{ encrypted }}`
+{{ storage-utils }}
 
-async function decrypt(nonce, cipherText) {
-    const subtle = window.crypto.subtle || window.crypto.webkitSubtle
+async function decrypt(salt, nonce, cipherText) {
+    const subtle = window.crypto && window.crypto.subtle
     if (!subtle) {
         throw Error('Your browser does not support Web Cryptography.')
     }
-    const key = JSON.parse(sessionStorage.hashedPassword)
-    const derivedKey = await subtle.importKey('jwk', key, 'AES-GCM', true, ['decrypt'])
+    const keyData = loadKey(salt)
+    if (!keyData) {
+        throw Error('Password expired or not found. Please refresh the page.')
+    }
+    const derivedKey = await subtle.importKey('jwk', keyData, 'AES-GCM', true, ['decrypt'])
     const decrypted = await subtle.decrypt({ name: 'AES-GCM', iv: nonce }, derivedKey, cipherText)
     const decoded = new TextDecoder().decode(decrypted)
     console.log(decoded)
@@ -25,9 +29,10 @@ if (document.currentScript) {
 fetch(data)
     .then(response => response.arrayBuffer())
     .then(encrypted => {
+        const salt = encrypted.slice(0, 32)
         const nonce = encrypted.slice(32, 44)
         const cipherText = encrypted.slice(44)
-        return decrypt(nonce, cipherText)
+        return decrypt(salt, nonce, cipherText)
     })
     .then(decoded => {
         console.log("Decrypted JS with saved password")
