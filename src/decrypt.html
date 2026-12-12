@@ -74,8 +74,8 @@
             msg.ariaBusy = 'false'
             setTimeout(function () {
                 // Replace the encrypted page with the decrypted document.
-                // sessionStorage survives this, so the key does not need to
-                // be re-injected.
+                // localStorage survives this, so the key does not need to be
+                // re-injected.
                 document.open()
                 document.write(decrypted)
                 document.close()
@@ -120,7 +120,7 @@
                 const decoded = await decryptWithKey(derivedKey, nonce, cipherText)
 
                 console.log('Decrypted with given password')
-                saveKey(await subtle.exportKey('jwk', derivedKey))
+                saveKey(salt, await subtle.exportKey('jwk', derivedKey))
                 finish(decoded, 500)
             } catch (e) {
                 console.error('Failed to decrypt with given password', e)
@@ -144,13 +144,6 @@
                 history.replaceState(null, '', parts[0])
             }
 
-            // Attempt to decrypt with the remembered key.
-            const keyData = loadKey()
-            if (!keyData) {
-                showDialog()
-                return
-            }
-
             let payloadBundle
             try {
                 payloadBundle = await fetchPayload()
@@ -163,7 +156,13 @@
                 showDialog()
                 return
             }
-            const { nonce, cipherText } = payloadBundle
+            const { salt, nonce, cipherText } = payloadBundle
+
+            const keyData = loadKey(salt)
+            if (!keyData) {
+                showDialog()
+                return
+            }
 
             try {
                 const derivedKey = await subtle.importKey('jwk', keyData, 'AES-GCM', true, ['decrypt'])
@@ -172,7 +171,7 @@
                 finish(decoded, 0)
             } catch (e) {
                 console.error('Failed to decrypt with saved password', e)
-                clearKey()
+                clearKey(salt)
                 msg.innerText = '🗝️ This page is password protected.'
                 showDialog()
             }
