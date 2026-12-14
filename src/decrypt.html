@@ -14,12 +14,12 @@
         This page requires JavaScript.
     </noscript>
 
-    <dialog open>
+    <dialog id="dialog">
         <article>
             <header>
                 <p><strong id="msg">🗝️ This page is password protected.</strong></p>
             </header>
-            <form id="form" onsubmit="event.preventDefault(); decrypt();">
+            <form id="form">
                 <fieldset role="group">
                     <input type="password" id="pwd" name="pwd" aria-label="Password" placeholder="Password" autofocus />
                     <input type="submit" id="submit" value="Submit" />
@@ -31,16 +31,157 @@
 
     <pre id="payload" data-r="{{ rounds }}" style="display: none;">data:;base64,{{ encrypted }}</pre>
 
-    <script>
-        const subtle = window.crypto.subtle || window.crypto.webkitSubtle
+    <script type="module">
+        {{ storage-utils }}
 
-        document.addEventListener("DOMContentLoaded", async function () {
-            const pwd = document.getElementById('pwd')
-            const msg = document.getElementById('msg')
+        const subtle = window.crypto && window.crypto.subtle
+        const dialog = document.getElementById('dialog')
+        const form = document.getElementById('form')
+        const msg = document.getElementById('msg')
+        const payload = document.getElementById('payload')
+        const pwd = document.getElementById('pwd')
+        const submit = document.getElementById('submit')
 
+        function showDialog() {
+            if (!dialog.open) dialog.show()
+        }
+
+        function showError(text) {
+            msg.innerText = text
+            msg.ariaBusy = 'false'
+            submit.disabled = false
+        }
+
+        // Distinguish failures so the user is not told the password is wrong
+        // when the payload could not be loaded or the key could not be derived.
+        class PayloadError extends Error {}
+        class KeyDerivationError extends Error {}
+
+        async function fetchPayload() {
+            let response
+            try {
+                response = await fetch(payload.textContent.trim())
+            } catch (e) {
+                throw new PayloadError('Unable to fetch the encrypted payload', { cause: e })
+            }
+            if (!response.ok) {
+                throw new PayloadError(`Payload request failed with status ${response.status}`)
+            }
+
+            const encrypted = await response.arrayBuffer()
+            if (encrypted.byteLength < 44) {
+                throw new PayloadError('Encrypted payload is too short')
+            }
+            return {
+                salt: encrypted.slice(0, 32),
+                nonce: encrypted.slice(32, 44),
+                cipherText: encrypted.slice(44),
+            }
+        }
+
+        async function deriveKey(password, salt, rounds) {
+            let passwordKey
+            try {
+                passwordKey = await subtle.importKey(
+                    'raw',
+                    new TextEncoder().encode(password),
+                    'PBKDF2',
+                    false,
+                    ['deriveKey']
+                )
+            } catch (e) {
+                throw new KeyDerivationError('Unable to import the password', { cause: e })
+            }
+            try {
+                return await subtle.deriveKey(
+                    { name: 'PBKDF2', salt, iterations: rounds, hash: 'SHA-256' },
+                    passwordKey,
+                    { name: 'AES-GCM', length: 256 },
+                    true,
+                    ['decrypt']
+                )
+            } catch (e) {
+                throw new KeyDerivationError('Unable to derive the key', { cause: e })
+            }
+        }
+
+        async function decryptWithKey(key, nonce, cipherText) {
+            const decrypted = await subtle.decrypt({ name: 'AES-GCM', iv: nonce }, key, cipherText)
+            return new TextDecoder().decode(decrypted)
+        }
+
+        function finish(decrypted, timeout) {
+            msg.innerText = '✅ Decrypted.'
+            msg.ariaBusy = 'false'
+            setTimeout(function () {
+                // Replace the encrypted page with the decrypted document.
+                // sessionStorage survives this, so the key does not need to
+                // be re-injected.
+                document.open()
+                document.write(decrypted)
+                document.close()
+            }, timeout || 0)
+        }
+
+        async function decrypt() {
+            msg.innerText = 'Decrypting...'
+            msg.ariaBusy = 'true'
+            submit.disabled = true
+
+            const rounds = parseInt(payload.dataset.r, 10)
+            if (!rounds) {
+                console.error('Invalid round count')
+                showError('❌ Invalid payload.')
+                return
+            }
+
+            let payloadBundle
+            try {
+                payloadBundle = await fetchPayload()
+            } catch (e) {
+                console.error('Failed to load payload', e)
+                showError('❌ Failed to load the encrypted page. Please try again.')
+                return
+            }
+            const { salt, nonce, cipherText } = payloadBundle
+
+            let derivedKey
+            try {
+                derivedKey = await deriveKey(pwd.value, salt, rounds)
+            } catch (e) {
+                console.error('Failed to derive key', e)
+                showError('❌ Failed to process the password. Please try again.')
+                return
+            }
+
+            let decoded
+            try {
+                decoded = await decryptWithKey(derivedKey, nonce, cipherText)
+            } catch (e) {
+                console.error('Failed to decrypt with given password', e)
+                showError('❌ Wrong password.')
+                return
+            }
+
+            let keyData
+            try {
+                keyData = await subtle.exportKey('jwk', derivedKey)
+            } catch (e) {
+                // The page is still usable; only the key cannot be remembered.
+                console.warn('Unable to export key', e)
+            }
+            if (keyData) saveKey(keyData)
+
+            console.log('Decrypted with given password')
+            finish(decoded, 500)
+        }
+
+        async function autoDecrypt() {
             if (!subtle) {
-                msg.innerText = 'Your browser does not support Web Cryptography.'
                 pwd.disabled = true
+                submit.disabled = true
+                msg.innerText = 'Your browser does not support Web Cryptography.'
+                showDialog()
                 return
             }
 
@@ -51,122 +192,48 @@
                 history.replaceState(null, '', parts[0])
             }
 
-            // Attempt to decrypt with saved password.
-            if (sessionStorage.hashedPassword) {
-                const payloadBundle = await fetchPayload()
-                if (!payloadBundle) {
-                    msg.innerText = '❌ Invalid payload.'
-                    msg.ariaBusy = 'false'
-                    console.error('Invalid payload')
-                    return
-                }
-                const { salt, nonce, cipherText } = payloadBundle
-
-                const msg = document.getElementById('msg')
-                const key = JSON.parse(sessionStorage.hashedPassword)
-                const derivedKey = await subtle.importKey('jwk', key, 'AES-GCM', true, ['decrypt'])
-                try {
-                    const decrypted = await subtle.decrypt({ name: 'AES-GCM', iv: nonce }, derivedKey, cipherText)
-                    const decoded = new TextDecoder().decode(decrypted)
-                    console.log("Decrypted with saved password")
-                    finish(decoded, 0)
-                } catch (e) {
-                    console.error("Failed to decrypt with saved password")
-                    console.error(e)
-                    sessionStorage.removeItem('hashedPassword')
-                }
+            // Attempt to decrypt with the remembered key.
+            const keyData = loadKey()
+            if (!keyData) {
+                showDialog()
+                return
             }
+
+            let payloadBundle
+            try {
+                payloadBundle = await fetchPayload()
+            } catch (e) {
+                console.error('Failed to load payload', e)
+                showError('❌ Failed to load the encrypted page. Please try again.')
+                showDialog()
+                return
+            }
+            const { nonce, cipherText } = payloadBundle
+
+            try {
+                const derivedKey = await subtle.importKey('jwk', keyData, 'AES-GCM', true, ['decrypt'])
+                const decoded = await decryptWithKey(derivedKey, nonce, cipherText)
+                console.log('Decrypted with saved password')
+                finish(decoded, 0)
+            } catch (e) {
+                // The remembered key is stale, invalid, or does not match this
+                // payload. Forget it and fall back to the password form.
+                console.error('Failed to decrypt with saved password', e)
+                clearKey()
+                msg.innerText = '🗝️ This page is password protected.'
+                submit.disabled = false
+                showDialog()
+            }
+        }
+
+        form.addEventListener('submit', function (e) {
+            e.preventDefault()
+            decrypt()
         })
 
-        async function decrypt() {
-            const msg = document.getElementById('msg')
-            const pwd = document.getElementById('pwd')
-            const submit = document.getElementById('submit')
-            const payload = document.getElementById('payload')
-
-            msg.innerText = 'Decrypting...'
-            msg.ariaBusy = 'true'
-            submit.disabled = true
-
-            const password = pwd.value
-            const rounds = parseInt(payload.dataset.r)
-            if (!rounds) {
-                msg.innerText = '❌ Invalid payload.'
-                msg.ariaBusy = 'false'
-                console.error('Invalid round count')
-                return
-            }
-
-            const payloadBundle = await fetchPayload()
-            if (!payloadBundle) {
-                msg.innerText = '❌ Invalid payload.'
-                msg.ariaBusy = 'false'
-                console.error('Invalid payload')
-                return
-            }
-            const { salt, nonce, cipherText } = payloadBundle
-
-            const key = await subtle.importKey(
-                'raw',
-                new TextEncoder().encode(password),
-                'PBKDF2',
-                false,
-                ['deriveKey']
-            )
-            const derivedKey = await subtle.deriveKey(
-                { name: 'PBKDF2', salt, iterations: rounds, hash: 'SHA-256' },
-                key,
-                { name: 'AES-GCM', length: 256 },
-                true,
-                ['decrypt']
-            )
-            try {
-                const decrypted = await subtle.decrypt(
-                    { name: 'AES-GCM', iv: nonce },
-                    derivedKey,
-                    cipherText
-                )
-
-                const decoded = new TextDecoder().decode(decrypted)
-                console.log("Decrypted with given password")
-                sessionStorage.hashedPassword = JSON.stringify(await subtle.exportKey('jwk', derivedKey))
-
-                finish(decoded, 500)
-            } catch (e) {
-                msg.innerText = '❌ Wrong password.'
-                msg.ariaBusy = 'false'
-                submit.disabled = false
-                console.error('Wrong password')
-                console.error(e)
-                return
-            }
-        }
-
-        async function fetchPayload() {
-            const payload = document.getElementById('payload')
-
-            const data = await fetch(payload.innerText)
-            if (!data.ok) {
-                return false
-            }
-            const encrypted = await data.arrayBuffer()
-            const salt = encrypted.slice(0, 32)
-            const nonce = encrypted.slice(32, 44)
-            const cipherText = encrypted.slice(44)
-
-            return { salt, nonce, cipherText }
-        }
-
-        function finish(decrypted, timeout) {
-            const msg = document.getElementById('msg')
-            msg.innerText = '✅ Decrypted.'
-            msg.ariaBusy = 'false'
-            setTimeout(function () {
-                document.open()
-                document.write(decrypted)
-                document.close()
-            }, timeout || 0)
-        }
+        // Module scripts run after the document has been parsed, so the DOM is
+        // ready here.
+        autoDecrypt()
     </script>
 
 </body>
