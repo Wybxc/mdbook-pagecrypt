@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1](https://github.com/Wybxc/mdbook-pagecrypt/compare/v0.2.0...v0.2.1) - 2026-12-14
+
+### Fixed
+
+- auto-decrypt protected pages across navigation ([#8](https://github.com/Wybxc/mdbook-pagecrypt/pull/8))
+
 ## [0.2.0](https://github.com/Wybxc/mdbook-pagecrypt/compare/v0.1.2...v0.2.0) - 2026-03-09
 
 ### Added
